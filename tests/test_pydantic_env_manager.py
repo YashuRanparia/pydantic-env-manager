@@ -22,6 +22,10 @@ class S(BaseSettings):
     skipped: str = Field("a", validation_alias=AliasPath("a", 0))
 
 
+def _flags(r):
+    return (r.example_changed, r.env_changed)
+
+
 def by_key():
     return {s.key: s for s in collect(S)}
 
@@ -57,7 +61,7 @@ def test_spec_values():
 
 def test_sync_creates_both_files(tmp_path):
     env, ex = tmp_path / ".env", tmp_path / ".env.example"
-    assert sync_env(S, env, ex) == (True, True)
+    assert _flags(sync_env(S, env, ex)) == (True, True)
     example = ex.read_text()
     assert "# APP_PORT (int, default: 8000) - HTTP port\nAPP_PORT=8000" in example
     assert "# APP_NAME (str, required)\nAPP_NAME=\n" in example
@@ -68,7 +72,7 @@ def test_sync_creates_both_files(tmp_path):
 def test_sync_is_idempotent(tmp_path):
     env, ex = tmp_path / ".env", tmp_path / ".env.example"
     sync_env(S, env, ex)
-    assert sync_env(S, env, ex) == (False, False)
+    assert _flags(sync_env(S, env, ex)) == (False, False)
 
 
 def test_env_merge_preserves_and_moves_extras(tmp_path):
@@ -175,7 +179,7 @@ def test_boot_sync_failure_only_warns(tmp_path, clean_env, caplog):
     cls = _boot_cls(tmp_path / "missing_dir")
     with caplog.at_level(logging.WARNING):
         assert cls().port == 1  # app still starts
-    assert "sync failed" in caplog.text
+    assert "does not exist" in caplog.text and "skipped" in caplog.text
 
 
 def test_boot_sync_off_by_default(tmp_path, clean_env):
@@ -201,8 +205,8 @@ def test_write_is_atomic_on_failure(tmp_path, monkeypatch):
     env, ex = tmp_path / ".env", tmp_path / ".env.example"
     env.write_text("APP_PORT=1\n")
     monkeypatch.setattr("pydantic_env_manager.sync.os.replace", lambda *a: (_ for _ in ()).throw(OSError("boom")))
-    with pytest.raises(OSError):
-        sync_env(S, env, ex)
+    res = sync_env(S, env, ex)  # failure is logged and recorded, never raised
+    assert set(res.errors) == {env, ex} and not any(res.files.values())
     assert env.read_text() == "APP_PORT=1\n"  # original intact
     assert not ex.exists()
     assert [p.name for p in tmp_path.iterdir()] == [".env"]  # no temp files left behind
@@ -280,7 +284,7 @@ def test_assorted_field_types(tmp_path):
     assert specs["SECRET_REQ"].required and specs["SECRET_REQ"].default == ""
     ex = tmp_path / ".env.example"
     sync_env(T, tmp_path / ".env", ex)
-    assert sync_env(T, tmp_path / ".env", ex) == (False, False)  # still idempotent
+    assert _flags(sync_env(T, tmp_path / ".env", ex)) == (False, False)  # still idempotent
 
 
 def test_empty_settings_class(tmp_path):
@@ -288,8 +292,8 @@ def test_empty_settings_class(tmp_path):
         pass
 
     assert collect(Empty) == []
-    assert sync_env(Empty, tmp_path / ".env", tmp_path / ".env.example") == (True, True)
-    assert sync_env(Empty, tmp_path / ".env", tmp_path / ".env.example") == (False, False)
+    assert _flags(sync_env(Empty, tmp_path / ".env", tmp_path / ".env.example")) == (True, True)
+    assert _flags(sync_env(Empty, tmp_path / ".env", tmp_path / ".env.example")) == (False, False)
     assert check_env(Empty, tmp_path / ".env", tmp_path / ".env.example").problems == []
 
 
@@ -358,3 +362,122 @@ def test_cli_bad_target(tmp_path, monkeypatch):
         main(["check", "no_colon_here"])
     with pytest.raises(SystemExit):
         main(["check", "does_not_exist_mod:Settings"])
+
+
+# --- multi-file hard / soft sync ----------------------------------------------
+
+
+def _files(tmp_path):
+    return dict(
+        hard=[tmp_path / ".env.example", tmp_path / ".env.staging.example"],
+        soft=[tmp_path / ".env", tmp_path / ".env.dev"],
+    )
+
+
+def test_multi_file_sync_hard_and_soft(tmp_path):
+    kw = _files(tmp_path)
+    (tmp_path / ".env.dev").write_text("APP_PORT=9\nLEGACY=1\n# keep me\n")
+    (tmp_path / ".env.staging.example").write_text("STALE=1\n")
+    res = sync_env(S, **kw)
+    assert all(res.files.values()) and res.errors == {}
+    assert "STALE" not in (tmp_path / ".env.staging.example").read_text()  # hard: regenerated
+    assert (tmp_path / ".env.staging.example").read_text() == (tmp_path / ".env.example").read_text()
+    dev = (tmp_path / ".env.dev").read_text()  # soft: merged
+    assert "APP_PORT=9" in dev and "# keep me" in dev and "LEGACY=1" in dev and "APP_NAME=" in dev
+    assert (tmp_path / ".env").exists()
+    assert check_env(S, **kw).problems == []
+
+
+def test_multi_file_no_secret_values_and_idempotent(tmp_path):
+    kw = _files(tmp_path)
+    sync_env(S, **kw)
+    for p in tmp_path.iterdir():
+        assert "hunter2" not in p.read_text()
+    assert not any(sync_env(S, **kw).files.values())
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.dev", ".env.example", ".env.staging.example"]
+
+
+def test_check_reports_each_soft_file(tmp_path):
+    kw = _files(tmp_path)
+    sync_env(S, **kw)
+    (tmp_path / ".env.dev").write_text("APP_PORT=1\n")
+    r = check_env(S, **kw)
+    assert len(r.problems) == 1 and ".env.dev" in r.problems[0] and "APP_NAME" in r.missing
+
+
+def test_same_path_hard_and_soft_errors_before_writing(tmp_path):
+    with pytest.raises(ValueError):
+        sync_env(S, hard=[tmp_path / "a.env"], soft=[tmp_path / "a.env", tmp_path / "b.env"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_tuple_env_file_syncs_every_entry(tmp_path):
+    class C(BaseSettings):
+        model_config = SettingsConfigDict(env_file=(str(tmp_path / ".env"), str(tmp_path / ".env.dev")))
+        a: int = 1
+
+    sync_env(C)
+    assert (tmp_path / ".env").exists() and (tmp_path / ".env.dev").exists() and (tmp_path / ".env.example").exists()
+
+
+def test_old_single_file_args_still_work(tmp_path):
+    res = sync_env(S, tmp_path / "x.env", tmp_path / "x.example")
+    assert res.files.keys() == {tmp_path / "x.env", tmp_path / "x.example"}
+
+
+def test_missing_parent_dir_is_logged_and_others_still_sync(tmp_path, caplog):
+    bad = tmp_path / "nope" / ".env.prod"
+    with caplog.at_level(logging.WARNING):
+        res = sync_env(S, hard=[tmp_path / ".env.example"], soft=[bad, tmp_path / ".env"])
+    assert list(res.errors) == [bad] and "does not exist" in res.errors[bad]
+    assert str(bad) in caplog.text and "(soft)" in caplog.text
+    assert (tmp_path / ".env").exists() and (tmp_path / ".env.example").exists()
+    assert not (tmp_path / "nope").exists()
+
+
+def test_path_is_directory_is_reported(tmp_path, caplog):
+    (tmp_path / ".env").mkdir()
+    with caplog.at_level(logging.WARNING):
+        res = check_env(S, hard=[tmp_path / ".env.example"], soft=[tmp_path / ".env"])
+    assert "is a directory" in res.errors[tmp_path / ".env"] and "is a directory" in caplog.text
+
+
+def test_unreadable_soft_file_is_never_rewritten(tmp_path):
+    env = tmp_path / ".env"
+    env.write_bytes(b"APP_PORT=\xff\xfe\n")  # not valid utf-8
+    res = sync_env(S, soft=[env], hard=[tmp_path / ".env.example"])
+    assert env in res.errors and env.read_bytes() == b"APP_PORT=\xff\xfe\n"
+
+
+def test_check_missing_soft_file_is_note_not_failure(tmp_path, caplog):
+    sync_env(S, hard=[tmp_path / ".env.example"], soft=[tmp_path / ".env"])
+    with caplog.at_level(logging.INFO):
+        r = check_env(S, hard=[tmp_path / ".env.example"], soft=[tmp_path / ".env", tmp_path / ".env.prod"])
+    assert r.problems == [] and r.errors == {} and any(".env.prod not found" in n for n in r.notes)
+    assert ".env.prod" in caplog.text
+    assert not (tmp_path / ".env.prod").exists()  # check never writes
+
+
+def test_sync_logs_created_files(tmp_path, caplog):
+    with caplog.at_level(logging.INFO):
+        sync_env(S, tmp_path / ".env", tmp_path / ".env.example")
+    assert "created" in caplog.text
+
+
+def test_cli_multi_file_and_exit_codes(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cli_multi.py").write_text(
+        "from pydantic_settings import BaseSettings\nclass Settings(BaseSettings):\n    port: int = 1\n"
+    )
+    flags = ["--hard", "a.example", "--hard", "b.example", "--soft", ".env", "--soft", ".env.dev"]
+    assert main(["sync", "cli_multi:Settings", *flags]) == 0
+    for name in ("a.example", "b.example", ".env", ".env.dev"):
+        assert (tmp_path / name).exists()
+    assert not (tmp_path / ".env.example").exists()  # explicit --hard replaces the default
+    assert main(["check", "cli_multi:Settings", *flags]) == 0
+    (tmp_path / ".env.dev").write_text("")
+    assert main(["check", "cli_multi:Settings", *flags]) == 1  # drift
+    capsys.readouterr()
+    assert main(["check", "cli_multi:Settings", *flags, "--soft", "typo_dir/.env"]) == 2  # unreachable
+    assert "typo_dir" in capsys.readouterr().err
+    assert main(["sync", "cli_multi:Settings", "--hard", ".env", "--soft", ".env"]) == 2  # same path twice

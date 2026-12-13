@@ -29,24 +29,41 @@ def _load(target: str) -> type:
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="pydantic-env-manager", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    for name, help_ in (("sync", "write .env.example and merge into .env"), ("check", "exit 1 if files have drifted")):
+    cmds = (("sync", "write hard files and merge into soft files"), ("check", "exit 1 if files have drifted"))
+    for name, help_ in cmds:
         s = sub.add_parser(name, help=help_)
         s.add_argument("target", help="import path, e.g. app.settings:Settings")
-        s.add_argument("--env", help="default: the class's env_file, else .env")
-        s.add_argument("--example", help="default: .env.example next to the env file")
+        s.add_argument("--hard", action="append", default=[], metavar="PATH",
+                       help="template file, fully regenerated (repeatable; default: .env.example)")
+        s.add_argument("--soft", action="append", default=[], metavar="PATH",
+                       help="env file, merge-only (repeatable; default: the class's env_file, else .env)")
+        s.add_argument("--env", help="alias for --soft")
+        s.add_argument("--example", help="alias for --hard")
     args = p.parse_args(argv)
     cls = _load(args.target)
+    opts = dict(env_file=args.env, example_file=args.example, hard=args.hard, soft=args.soft)
 
-    if args.command == "sync":
-        res = sync_env(cls, args.env, args.example)
-        print("updated" if any(res) else "already in sync")
-        return 0
-    report = check_env(cls, args.env, args.example)
-    for line in report.notes:
-        print(f"note: {line}")
-    for line in report.problems:
-        print(f"drift: {line}", file=sys.stderr)
-    return 1 if report.problems else 0
+    try:
+        if args.command == "sync":
+            res = sync_env(cls, **opts)
+            errors = res.errors
+            changed = [str(f) for f, c in res.files.items() if c]
+            print("updated: " + ", ".join(changed) if changed else "already in sync")
+        else:
+            report = check_env(cls, **opts)
+            errors = report.errors
+            for line in report.notes:
+                print(f"note: {line}")
+            for line in report.problems:
+                print(f"drift: {line}", file=sys.stderr)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for path, msg in errors.items():
+        print(f"error: {path}: {msg}", file=sys.stderr)
+    if errors:
+        return 2
+    return 1 if args.command == "check" and report.problems else 0
 
 
 if __name__ == "__main__":
