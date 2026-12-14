@@ -11,4 +11,7 @@ One file per release: `vMAJOR.MINOR.PATCH.md`. Newest first below.
 
 1. Copy the previous version file to `vX.Y.Z.md`; update the scope, release notes and out-of-scope list.
 2. Add a row to the table above (newest first).
-3. Bump `version` in `pyproject.toml` and tag `vX.Y.Z`.
+3. Bump `version` in `pyproject.toml`.
+4. Merge the PR to `main`, then tag the merge commit on `main` and push the tag:
+   `git checkout main && git pull && git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`
+5. Replace `unreleased` with the release date in the version file and the table.
