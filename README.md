@@ -83,8 +83,9 @@ It also works as a pre-commit hook. See the [usage guide](https://github.com/Yas
 ```python
 from pydantic_env_manager import sync_env, check_env
 
-sync_env(Settings)    # SyncResult(example_changed, env_changed)
-check_env(Settings)   # CheckReport(problems, notes, missing)
+sync_env(Settings)    # SyncResult(example_changed, env_changed, files, errors)
+check_env(Settings)   # CheckReport(problems, notes, missing, errors)
+sync_env(Settings, hard=[".env.example"], soft=[".env", ".env.dev", ".env.production"])
 ```
 
 For local dev, subclass `EnvManagedSettings` and set `env_sync_on_init = True`. Both files then sync whenever your settings load. It's opt-in and skipped when `CI` or `PROD` is set. If a write fails, it logs a warning and your app still starts.

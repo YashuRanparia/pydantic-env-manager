@@ -2,7 +2,7 @@
 
 Python library and CLI that keeps `.env.example` and `.env` in sync with a Pydantic v2 `BaseSettings` class (the single source of truth). Package name: `pydantic-env-manager` (import `pydantic_env_manager`).
 
-Status: v1 implemented. The hard rules and out-of-scope list below are the agreed v1 scope.
+Status: v1 implemented; v0.2.0 adds multi-file hard/soft sync. The hard rules and out-of-scope list below are the agreed scope.
 
 ## Stack
 
@@ -28,8 +28,8 @@ uv venv .venv && uv pip install --link-mode copy --python .venv/bin/python -e ".
 
 ## Hard rules (from the v1 scope)
 
-1. **`.env.example` is tool-owned.** Regenerate it fully and deterministically; stale keys are dropped.
-2. **`.env` is user-owned and merge-only.** Never delete a key, never overwrite a value, preserve comments and order. Unrelated lines are written back byte-for-byte. Keys not in Settings go to the end under `# Your additional env variables`.
+1. **Hard files (default `.env.example`) are tool-owned.** Regenerate them fully and deterministically; stale keys are dropped.
+2. **Soft files (default `.env`) are user-owned and merge-only.** Never delete a key, never overwrite a value, preserve comments and order. Unrelated lines are written back byte-for-byte. Keys not in Settings go to the end under `# Your additional env variables`.
 3. **Never write secret values.** `SecretStr` fields are always blank in every output.
 4. **Idempotent and atomic.** A second run changes nothing (don't rewrite unchanged files); write to a temp file, then rename.
 5. **`env_sync_on_init=True` must never hurt the app.** Opt-in only, skipped when `CI` or `PROD` is set, failures log a warning and never raise.
@@ -37,7 +37,7 @@ uv venv .venv && uv pip install --link-mode copy --python .venv/bin/python -e ".
 
 ## Out of scope for v1 (don't build)
 
-Nested models, multiple Settings classes or non-env sources, `.env.test`/`.env.prod`, machine-readable schema output, agent-config snippets, a pre-commit package, `typer`/`click`, `python -m` entry point, `EnvManagedSettings` class-method sugar, stricter agent-facing `check` (required/blank/`os.environ`/`--json`), import-string targets for `sync_env`. Raise it instead of adding it.
+Nested models, multiple Settings classes or non-env sources, machine-readable schema output, agent-config snippets, a pre-commit package, `typer`/`click`, `python -m` entry point, `EnvManagedSettings` class-method sugar, stricter agent-facing `check` (required/blank/`os.environ`/`--json`), import-string targets for `sync_env`. Raise it instead of adding it.
 
 ## Working conventions
 

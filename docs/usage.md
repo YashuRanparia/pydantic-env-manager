@@ -7,8 +7,10 @@ Your `Settings` class is the single source of truth. `pydantic-env-manager` keep
 
 | File | What happens |
 |---|---|
-| `.env.example` | Regenerated from `Settings` every time. Annotated with type, default and required-ness. Never contains secrets. |
-| `.env` | Merged, never overwritten. Missing keys are appended; your values, comments and order are kept; nothing is deleted. |
+| `.env.example` (**hard** sync) | Regenerated from `Settings` every time. Annotated with type, default and required-ness. Never contains secrets. |
+| `.env` (**soft** sync) | Merged, never overwritten. Missing keys are appended; your values, comments and order are kept; nothing is deleted. |
+
+You can list any number of files of each kind (see section 4a). By default `.env.example` is hard and `.env` is soft.
 
 ## 2. Install
 
@@ -45,8 +47,30 @@ The target is an import path, `module:Class`. It is resolved from the current di
 
 | Option | Default |
 |---|---|
-| `--env PATH` | The class's `env_file` setting, else `.env` |
-| `--example PATH` | `.env.example` in the same folder as the env file |
+| `--hard PATH` (repeatable) | `.env.example` in the same folder as the first soft file |
+| `--soft PATH` (repeatable) | The class's `env_file` setting (every entry if it is a tuple), else `.env` |
+| `--env PATH` / `--example PATH` | Aliases for `--soft` / `--hard` |
+
+Passing `--hard` replaces the default hard file; passing `--soft` replaces the default soft files.
+
+Exit codes: `0` ok, `1` drift (`check` only), `2` a listed path could not be used (see "Unreachable paths").
+
+### 4a. Hard vs soft files
+
+```bash
+pydantic-env-manager sync app.settings:Settings \
+    --hard .env.example --hard .env.staging.example \
+    --soft .env --soft .env.dev --soft .env.production
+```
+
+- **Hard** files are tool-owned templates, in the same format as `.env.example`: fully regenerated, stale keys dropped, secrets blank. An existing hard file **is overwritten**, so never list a file holding real values as hard.
+- **Soft** files are yours: merge-only, exactly as `.env` is described above, applied to each file separately.
+- Listing the same path as both hard and soft is an error and nothing is written.
+- A missing soft file is created by `sync` (owner-only) and skipped with a note by `check`. A missing hard file is created by `sync` and reported as out of date by `check`.
+
+### Unreachable paths
+
+If a listed path cannot be used (parent folder does not exist, the path is a directory, permission denied, unreadable file), that file is skipped, a `WARNING` naming the path is logged, and the other files are still processed. An existing soft file that cannot be read is never rewritten. The reason is also in `SyncResult.errors` / `CheckReport.errors`. The CLI prints each one to stderr and exits `2`. The Python API does not raise, so boot sync stays safe. Files created by `sync` are logged at `INFO`.
 
 ### What `sync` produces
 
@@ -68,9 +92,9 @@ APP_API_KEY=
 ```
 APP_PORT=9000
 
+APP_DEBUG=false
 # REQUIRED
 APP_API_KEY=
-APP_DEBUG=false
 
 # Your additional env variables
 LEGACY=1
@@ -78,7 +102,7 @@ LEGACY=1
 
 ### What `check` does
 
-Exits `1` when `.env.example` is out of date or `.env` is missing keys. Extra keys in `.env` are printed as notes and never fail the check. If `.env` doesn't exist the `.env` check is skipped, so it works in CI.
+Exits `1` when a hard file is out of date or a soft file is missing keys. Extra keys in soft files are printed as notes and never fail the check. A soft file that doesn't exist is skipped, so it works in CI. Exits `2` if a listed path is unreachable.
 
 Use it in CI:
 ```bash
@@ -96,10 +120,13 @@ pydantic-env-manager check app.settings:Settings
 ```python
 from pydantic_env_manager import sync_env, check_env
 
-result = sync_env(Settings)                       # SyncResult(example_changed, env_changed)
-report = check_env(Settings)                      # CheckReport(problems, notes, missing); .missing lists keys absent from .env
-sync_env(Settings, env_file="cfg/.env", example_file="cfg/.env.example")
+result = sync_env(Settings)    # SyncResult(example_changed, env_changed, files, errors)
+report = check_env(Settings)   # CheckReport(problems, notes, missing, errors); .missing lists keys absent from soft files
+sync_env(Settings, hard=[".env.example", ".env.staging.example"], soft=[".env", ".env.dev"])
+sync_env(Settings, env_file="cfg/.env", example_file="cfg/.env.example")   # single-file shorthand
 ```
+
+`result.files` maps every listed path to whether it was written; `result.errors` maps unreachable paths to the reason.
 
 ## 6. Sync on app boot (local dev)
 
@@ -128,12 +155,20 @@ Safety behaviour:
 - **Key names.** `env_prefix` + field name, uppercased unless `case_sensitive=True`. A field with a `validation_alias` uses the alias as-is, because `pydantic-settings` does not apply the prefix to aliased fields. For `AliasChoices` the first choice is used; `AliasPath` fields are skipped with a warning.
 - **Required fields** are written blank. Blank is not a missing value to Pydantic: a required `str` loads as an empty string, while a required `int` or `bool` fails validation.
 - **Settings constants:** annotate with `ClassVar` (e.g. `MAX_RETRIES: ClassVar[int] = 3`). Pydantic does not treat them as fields, so they are never read from env nor written to either file. Every other annotated field is an env var.
+- **Defaults containing `${...}` cannot round-trip.** python-dotenv (used by pydantic-settings) expands `${VAR}` even inside quotes and offers no escape, so such a default is read back differently from `.env.example`. Avoid it in defaults.
+- **Extras heading.** `# Your additional env variables` is tool-owned: if a key under it becomes a Settings field, the heading is not kept above it.
 - **Multi-line quoted values** and `export KEY=...` lines in `.env` are preserved.
 
 ## 8. Using it with AI coding agents
 
 Block your agent from reading `.env` (for example with its ignore or deny settings) and point it at `.env.example`. That file is regenerated from code, so it is current, and it lists every variable with its type, default and whether it is required, without any secret values.
 
-## 9. Not supported in v1
+## 9. Not supported
 
-Nested models (`env_nested_delimiter`), multiple Settings classes, yaml/toml/secrets-dir sources, and `.env.test` / `.env.prod` variants.
+Nested models (`env_nested_delimiter`), multiple Settings classes, and yaml/toml/secrets-dir sources.
+
+## Safety notes
+
+- A hard file that already exists but lacks the `# Generated by pydantic-env-manager` header is never overwritten; it is reported in `result.errors` (CLI exit `2`).
+- Descriptions and defaults are collapsed to one line in comments, so they cannot inject lines.
+- A UTF-8 BOM at the start of a soft file is preserved and does not hide the first key.

@@ -28,6 +28,7 @@ def _closes(rest: str, quote: str) -> bool:
 
 
 def _parse(text: str) -> List[Item]:
+    text = text.lstrip("\ufeff")  # a BOM must not hide the first key
     lines = re.findall(r"[^\n]*\n|[^\n]+", text)
     items: List[Item] = []
     comments: List[str] = []
@@ -70,6 +71,8 @@ def merge(text: str, specs: List[VarSpec], case_sensitive: bool = False) -> str:
 
     Existing values, comments and order of known keys are untouched.
     """
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text[len(bom):]
     eol = "\r\n" if "\r\n" in text else "\n"
     known = {s.key for s in specs}
     kept: List[str] = []
@@ -80,7 +83,7 @@ def merge(text: str, specs: List[VarSpec], case_sensitive: bool = False) -> str:
             kept += lines
         elif _norm(key, case_sensitive) in known:
             present.add(_norm(key, case_sensitive))
-            kept += comments + lines
+            kept += [c for c in comments if c.strip() != EXTRAS_HEADING] + lines  # heading is ours
         else:
             extras += [c for c in comments if c.strip() != EXTRAS_HEADING] + lines
 
@@ -90,7 +93,7 @@ def merge(text: str, specs: List[VarSpec], case_sensitive: bool = False) -> str:
     kept, extras = nl(kept), nl(extras)
     missing = [s for s in specs if s.key not in present]
     if not missing and not extras:
-        return text
+        return bom + text
     while kept and not kept[-1].strip():  # trailing blanks are regenerated below
         kept.pop()
     out = kept
@@ -101,7 +104,7 @@ def merge(text: str, specs: List[VarSpec], case_sensitive: bool = False) -> str:
         out += ([eol] if out else []) + block
     if extras:
         out += ([eol] if out else []) + [EXTRAS_HEADING + eol] + extras
-    return "".join(out)
+    return bom + "".join(out)
 
 
 def missing_and_extra(text: str, specs: List[VarSpec], case_sensitive: bool = False) -> Tuple[List[str], List[str]]:
