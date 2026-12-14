@@ -4,7 +4,7 @@ One file per release: `vMAJOR.MINOR.PATCH.md`. Newest first below.
 
 | Version | Date | Summary |
 |---|---|---|
-| [v0.2.0](v0.2.0.md) | unreleased | Multi-file hard/soft sync, path error logging |
+| [v0.2.0](v0.2.0.md) | 2026-12-14 | Multi-file hard/soft sync, path error logging |
 | [v0.1.0](v0.1.0.md) | 2026-11-01 | Initial release |
 
 ## Adding a release
